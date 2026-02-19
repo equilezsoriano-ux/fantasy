@@ -1,0 +1,1180 @@
+import React, { useEffect, useMemo, useState } from "react";
+import {
+  HashRouter,
+  Routes,
+  Route,
+  Link,
+  useNavigate,
+  useParams,
+  useLocation,
+} from "react-router-dom";
+import { createClient } from "@supabase/supabase-js";
+import {
+  BarChart,
+  Bar,
+  XAxis,
+  YAxis,
+  Tooltip,
+  ResponsiveContainer,
+} from "recharts";
+
+const supabase = createClient(
+  import.meta.env.VITE_SUPABASE_URL,
+  import.meta.env.VITE_SUPABASE_ANON_KEY
+);
+
+const SNAPSHOT_BUCKET = "league-snapshots";
+
+/**
+ * IMPORTANT:
+ * - Supabase SQL should include: leagues, managers, snapshots (+ RLS policies)
+ * - Storage bucket: league-snapshots (public ON for MVP) + policies
+ * - If you're using Stripe: keep your create-checkout + stripe-webhook Edge Functions
+ */
+
+function slugify(s) {
+  return (s || "")
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/(^-|-$)+/g, "")
+    .slice(0, 60);
+}
+
+function useQuery() {
+  const { search } = useLocation();
+  return useMemo(() => new URLSearchParams(search), [search]);
+}
+
+function gwLabel(locale) {
+  // Terminology chosen automatically from locale
+  // You can extend later: pt-PT -> Jornada, etc.
+  return locale === "es-ES" ? "Jornada" : "Gameweek";
+}
+function gwShort(locale) {
+  return locale === "es-ES" ? "Jor." : "GW";
+}
+function weeklyCopy(locale) {
+  if (locale === "es-ES") {
+    return {
+      receipts: "recibos",
+      noReceipts: "Sin recibos",
+      weeklyTitle: "Chequeo semanal de recibos",
+      weeklyDesc:
+        "Indica la jornada actual y te avisaremos si falta al menos 1 captura esta semana.",
+      cta: (n) => `Subir captura Jor. ${n}`,
+      warning: (n) =>
+        `⚠️ No hay recibos para la Jornada ${n} todavía. Sube una captura antes de que se pierda el salseo.`,
+      ok: (n) =>
+        `✅ Ya hay recibos para la Jornada ${n}. Mantén la racha viva.`,
+      tip: "Consejo: esto son ~10s. Hazlo justo después del cierre de jornada.",
+      captionPlaceholder: "Ej. “Capitán -1. Estoy acabado.”",
+      uploaderPlaceholder: "Ej. Enrique",
+      setCurrent: "Jornada actual",
+      uploadTitle: "Añadir captura",
+      timelineTitle: "Timeline",
+      momentsTitle: "Momentos (capturas)",
+      momentsDesc:
+        "Tu recap será tan bueno como tus recibos. Sube al menos 1 captura por jornada.",
+      builtFrom: "Construido con tu clasificación + timeline de capturas.",
+      shareTip:
+        "Comparte el enlace en el grupo. La próxima temporada, repetimos.",
+    };
+  }
+  return {
+    receipts: "receipts",
+    noReceipts: "No receipts",
+    weeklyTitle: "Weekly receipts check",
+    weeklyDesc:
+      "Set the current gameweek and we’ll remind you if you haven’t uploaded at least 1 moment this week.",
+    cta: (n) => `Upload ${gwShort("en-GB")} ${n} moment`,
+    warning: (n) =>
+      `⚠️ No receipts for Gameweek ${n} yet. Upload one now before the banter disappears.`,
+    ok: (n) =>
+      `✅ You’ve got receipts for Gameweek ${n}. Keep the streak alive.`,
+    tip: "Tip: this takes ~10 seconds. Do it right after the deadline.",
+    captionPlaceholder: "e.g. “Captain -1. I’m finished.”",
+    uploaderPlaceholder: "e.g. Enrique",
+    setCurrent: "Current GW",
+    uploadTitle: "Add a screenshot",
+    timelineTitle: "Timeline",
+    momentsTitle: "Moments (screenshots)",
+    momentsDesc:
+      "Your recap is only as good as your receipts. Upload at least 1 moment per gameweek.",
+    builtFrom: "Built from your standings + your screenshot timeline.",
+    shareTip: "Share the link in your group chat. Next season, run it back.",
+  };
+}
+
+function AppShell({ children }) {
+  return (
+    <div
+      style={{
+        fontFamily: "ui-sans-serif, system-ui, -apple-system",
+        background: "#0b1220",
+        color: "#e8eefc",
+        minHeight: "100vh",
+      }}
+    >
+      <style>{printCss}</style>
+      <div style={{ maxWidth: 980, margin: "0 auto", padding: 20 }}>
+        <header
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            marginBottom: 18,
+          }}
+        >
+          <Link
+            to="/"
+            style={{
+              color: "#e8eefc",
+              textDecoration: "none",
+              fontWeight: 900,
+              letterSpacing: 0.4,
+            }}
+          >
+            LeagueWrapped
+          </Link>
+          <nav style={{ display: "flex", gap: 12 }}>
+            <Link to="/create" style={navLink}>
+              Create
+            </Link>
+          </nav>
+        </header>
+        {children}
+        <footer style={{ opacity: 0.65, marginTop: 40, fontSize: 12 }}>
+          Not affiliated with any fantasy provider. Upload screenshots regularly
+          to build your season story.
+        </footer>
+      </div>
+    </div>
+  );
+}
+
+const navLink = { color: "#e8eefc", textDecoration: "none", opacity: 0.85 };
+
+function Home() {
+  return (
+    <AppShell>
+      <div style={card}>
+        <h1 style={{ fontSize: 40, margin: 0, lineHeight: 1.05 }}>
+          A yearbook for your fantasy league.
+        </h1>
+        <p style={{ fontSize: 18, opacity: 0.85, marginTop: 12 }}>
+          No APIs. No logins. Just upload screenshots through the season and
+          we’ll turn them into a shareable recap.
+        </p>
+        <div style={{ display: "flex", gap: 12, flexWrap: "wrap", marginTop: 16 }}>
+          <Link to="/create" style={primaryBtn}>
+            Create your league
+          </Link>
+          <a href="#/create" style={secondaryBtn}>
+            Start now
+          </a>
+        </div>
+      </div>
+
+      <div
+        style={{
+          display: "grid",
+          gap: 12,
+          gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))",
+          marginTop: 14,
+        }}
+      >
+        <div style={card}>
+          <h3 style={h3}>📸 Screenshot-first</h3>
+          <p style={p}>
+            Capture transfers, captain fails, bench disasters, and table swings.
+            These become the narrative.
+          </p>
+        </div>
+        <div style={card}>
+          <h3 style={h3}>🧾 Receipts matter</h3>
+          <p style={p}>
+            Your recap is only as good as your moments. Upload weekly for the
+            best yearbook.
+          </p>
+        </div>
+        <div style={card}>
+          <h3 style={h3}>📄 PDF export</h3>
+          <p style={p}>
+            One-click “print to PDF” with a clean yearbook layout.
+          </p>
+        </div>
+      </div>
+    </AppShell>
+  );
+}
+
+function Create() {
+  const nav = useNavigate();
+  const [leagueName, setLeagueName] = useState("");
+  const [season, setSeason] = useState("24/25");
+  const [currency, setCurrency] = useState("GBP");
+  const [locale, setLocale] = useState("en-GB");
+  const [rows, setRows] = useState([
+    { name: "", rank_final: 1, points_total: 0 },
+    { name: "", rank_final: 2, points_total: 0 },
+  ]);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+
+  const copy = weeklyCopy(locale);
+
+  function addRow() {
+    setRows((r) => [...r, { name: "", rank_final: r.length + 1, points_total: 0 }]);
+  }
+
+  function updateRow(i, key, val) {
+    setRows((r) => r.map((x, idx) => (idx === i ? { ...x, [key]: val } : x)));
+  }
+
+  async function createLeague() {
+    setError("");
+    const cleaned = rows
+      .map((r) => ({
+        name: (r.name || "").trim(),
+        rank_final: Number(r.rank_final),
+        points_total: Number(r.points_total),
+      }))
+      .filter((r) => r.name.length > 0);
+
+    if (!leagueName.trim()) return setError("Please add a league name.");
+    if (cleaned.length < 2) return setError("Add at least 2 managers.");
+
+    setSaving(true);
+    try {
+      const slug = `${slugify(leagueName)}-${Math.random()
+        .toString(16)
+        .slice(2, 6)}`;
+
+      const { data: league, error: e1 } = await supabase
+        .from("leagues")
+        .insert({
+          slug,
+          name: leagueName.trim(),
+          season: season.trim(),
+          currency,
+          locale,
+          status: "draft",
+        })
+        .select("id, slug")
+        .single();
+
+      if (e1) throw e1;
+
+      cleaned.sort((a, b) => a.rank_final - b.rank_final);
+      const payload = cleaned.map((m) => ({ ...m, league_id: league.id }));
+      const { error: e2 } = await supabase.from("managers").insert(payload);
+      if (e2) throw e2;
+
+      nav(`/l/${league.slug}`);
+    } catch (e) {
+      setError(e?.message || String(e));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <AppShell>
+      <div style={card}>
+        <h2 style={{ margin: 0, fontSize: 28 }}>
+          {locale === "es-ES" ? "Crear liga" : "Create your league"}
+        </h2>
+        <p style={{ ...p, marginTop: 8 }}>
+          {locale === "es-ES"
+            ? `Puedes empezar a subir capturas ya. La clasificación final la puedes rellenar más tarde (MVP manual).`
+            : `You can start uploading screenshots immediately. Standings can be edited later (MVP is manual).`}
+        </p>
+
+        <div
+          style={{
+            display: "grid",
+            gap: 10,
+            gridTemplateColumns: "1fr 1fr",
+            marginTop: 12,
+          }}
+        >
+          <label style={label}>
+            {locale === "es-ES" ? "Nombre de la liga" : "League name"}
+            <input
+              style={input}
+              value={leagueName}
+              onChange={(e) => setLeagueName(e.target.value)}
+              placeholder={
+                locale === "es-ES"
+                  ? "Ej. Catacroquer League 12"
+                  : "e.g. Catacroquer League 12"
+              }
+            />
+          </label>
+          <label style={label}>
+            {locale === "es-ES" ? "Temporada" : "Season"}
+            <input
+              style={input}
+              value={season}
+              onChange={(e) => setSeason(e.target.value)}
+              placeholder="24/25"
+            />
+          </label>
+          <label style={label}>
+            {locale === "es-ES" ? "Moneda" : "Currency"}
+            <select
+              style={input}
+              value={currency}
+              onChange={(e) => setCurrency(e.target.value)}
+            >
+              <option value="GBP">GBP (£)</option>
+              <option value="EUR">EUR (€)</option>
+            </select>
+          </label>
+          <label style={label}>
+            {locale === "es-ES" ? "Idioma" : "Locale"}
+            <select
+              style={input}
+              value={locale}
+              onChange={(e) => setLocale(e.target.value)}
+            >
+              <option value="en-GB">English (UK)</option>
+              <option value="es-ES">Español</option>
+            </select>
+          </label>
+        </div>
+
+        <div style={{ marginTop: 16 }}>
+          <div
+            style={{
+              display: "flex",
+              justifyContent: "space-between",
+              alignItems: "center",
+              flexWrap: "wrap",
+              gap: 10,
+            }}
+          >
+            <h3 style={{ margin: 0 }}>
+              {locale === "es-ES"
+                ? "Clasificación final (opcional ahora)"
+                : "Final standings (optional now)"}
+            </h3>
+            <button onClick={addRow} style={secondaryBtn}>
+              {locale === "es-ES" ? "+ Añadir manager" : "+ Add manager"}
+            </button>
+          </div>
+
+          <div
+            style={{
+              marginTop: 10,
+              border: "1px solid rgba(255,255,255,0.12)",
+              borderRadius: 12,
+              overflow: "hidden",
+            }}
+          >
+            <div
+              style={{
+                display: "grid",
+                gridTemplateColumns: "1.6fr 0.6fr 0.8fr",
+                gap: 0,
+                background: "rgba(255,255,255,0.06)",
+                padding: 10,
+                fontWeight: 700,
+              }}
+            >
+              <div>{locale === "es-ES" ? "Nombre" : "Name"}</div>
+              <div>#</div>
+              <div>{locale === "es-ES" ? "Puntos" : "Points"}</div>
+            </div>
+            {rows.map((r, i) => (
+              <div
+                key={i}
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: "1.6fr 0.6fr 0.8fr",
+                  gap: 0,
+                  padding: 10,
+                  borderTop: "1px solid rgba(255,255,255,0.08)",
+                }}
+              >
+                <input
+                  style={input}
+                  value={r.name}
+                  onChange={(e) => updateRow(i, "name", e.target.value)}
+                  placeholder={locale === "es-ES" ? "Nombre" : "Manager name"}
+                />
+                <input
+                  style={input}
+                  type="number"
+                  value={r.rank_final}
+                  onChange={(e) => updateRow(i, "rank_final", e.target.value)}
+                />
+                <input
+                  style={input}
+                  type="number"
+                  value={r.points_total}
+                  onChange={(e) => updateRow(i, "points_total", e.target.value)}
+                />
+              </div>
+            ))}
+          </div>
+        </div>
+
+        <div style={{ ...card, marginTop: 12, background: "rgba(245,200,76,0.08)", borderColor: "rgba(245,200,76,0.25)" }}>
+          <div style={{ fontWeight: 900 }}>
+            {locale === "es-ES" ? "Importante" : "Important"}
+          </div>
+          <div style={{ opacity: 0.9, marginTop: 8, lineHeight: 1.5 }}>
+            {locale === "es-ES"
+              ? `Este producto funciona con capturas. Si subís 1 captura por ${gwLabel(locale).toLowerCase()}, el anuario queda brutal (con recibos y narrativa).`
+              : `This product runs on screenshots. If you upload 1 screenshot per ${gwLabel(locale).toLowerCase()}, the yearbook becomes elite (receipts + narrative).`}
+          </div>
+        </div>
+
+        {error && <div style={{ marginTop: 12, color: "#ffb4b4" }}>{error}</div>}
+
+        <div style={{ display: "flex", gap: 12, marginTop: 16 }}>
+          <button onClick={createLeague} style={primaryBtn} disabled={saving}>
+            {saving
+              ? locale === "es-ES"
+                ? "Creando..."
+                : "Creating..."
+              : locale === "es-ES"
+              ? "Crear liga"
+              : "Create league"}
+          </button>
+          <Link to="/" style={secondaryBtn}>
+            {locale === "es-ES" ? "Volver" : "Back"}
+          </Link>
+        </div>
+      </div>
+    </AppShell>
+  );
+}
+
+function LeagueReport() {
+  const { slug } = useParams();
+  const q = useQuery();
+  const [league, setLeague] = useState(null);
+  const [managers, setManagers] = useState([]);
+  const [snapshots, setSnapshots] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [paying, setPaying] = useState(false);
+  const [err, setErr] = useState("");
+  const justPaid = q.get("paid") === "1";
+
+  // Upload form state
+  const [file, setFile] = useState(null);
+  const [caption, setCaption] = useState("");
+  const [gameweek, setGameweek] = useState("");
+  const [uploaderName, setUploaderName] = useState("");
+  const [tags, setTags] = useState(["table_change"]);
+  const [uploading, setUploading] = useState(false);
+
+  // Weekly reminder state (stored per league in localStorage)
+  const [currentGW, setCurrentGW] = useState(() => {
+    const k = `lw:${slug}:currentGW`;
+    const v = localStorage.getItem(k);
+    return v ? v : "";
+  });
+
+  const locale = league?.locale || "en-GB";
+  const copy = weeklyCopy(locale);
+  const gwTerm = gwLabel(locale);
+  const gwAbbr = gwShort(locale);
+
+  const TAGS =
+    locale === "es-ES"
+      ? [
+          { key: "table_change", label: "Cambio en tabla" },
+          { key: "captain_fail", label: "Capitán fail" },
+          { key: "bench_disaster", label: "Banquillo desastre" },
+          { key: "transfer_win", label: "Fichaje masterclass" },
+          { key: "transfer_fail", label: "Fichaje fail" },
+          { key: "injury_rage", label: "Lesión rage" },
+          { key: "comeback", label: "Remontada" },
+          { key: "rivalry", label: "Rivalidad" },
+          { key: "deadline_day", label: "Cierre loco" },
+        ]
+      : [
+          { key: "table_change", label: "Table swing" },
+          { key: "captain_fail", label: "Captain fail" },
+          { key: "bench_disaster", label: "Bench disaster" },
+          { key: "transfer_win", label: "Transfer masterclass" },
+          { key: "transfer_fail", label: "Transfer regret" },
+          { key: "injury_rage", label: "Injury rage" },
+          { key: "comeback", label: "Comeback" },
+          { key: "rivalry", label: "Rivalry" },
+          { key: "deadline_day", label: "Deadline chaos" },
+        ];
+
+  async function load() {
+    setLoading(true);
+    setErr("");
+    try {
+      const { data: l, error: e1 } = await supabase
+        .from("leagues")
+        .select("*")
+        .eq("slug", slug)
+        .maybeSingle();
+      if (e1) throw e1;
+
+      if (!l) {
+        setErr(
+          "This report isn’t readable yet due to RLS. For MVP dev, enable anon select policies (dev) or publish and reload."
+        );
+        setLeague({
+          slug,
+          name: slug,
+          season: "",
+          currency: "GBP",
+          locale: "en-GB",
+          status: "draft",
+        });
+        setManagers([]);
+        setSnapshots([]);
+        return;
+      }
+      setLeague(l);
+
+      const { data: m, error: e2 } = await supabase
+        .from("managers")
+        .select("*")
+        .eq("league_id", l.id)
+        .order("rank_final", { ascending: true });
+      if (e2) throw e2;
+      setManagers(m || []);
+
+      const { data: s, error: e3 } = await supabase
+        .from("snapshots")
+        .select("*")
+        .eq("league_id", l.id)
+        .order("created_at", { ascending: false });
+      if (e3) throw e3;
+      setSnapshots(s || []);
+    } catch (e) {
+      setErr(e?.message || String(e));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    load();
+  }, [slug]);
+
+  const winner = managers?.length
+    ? managers.slice().sort((a, b) => a.rank_final - b.rank_final)[0]
+    : null;
+
+  const currencySymbol = league?.currency === "EUR" ? "€" : "£";
+  const price = league?.currency === "EUR" ? 6 : 5;
+  const isPublished = league?.status === "published";
+
+  const momentsCount = snapshots.length;
+
+  const streak = useMemo(() => {
+    // consecutive gameweeks/jornadas with >=1 moment (based on snapshot.gameweek)
+    const gws = snapshots
+      .map((s) => s.gameweek)
+      .filter((gw) => typeof gw === "number" && !Number.isNaN(gw))
+      .sort((a, b) => b - a);
+    if (!gws.length) return 0;
+
+    const unique = Array.from(new Set(gws));
+    let run = 1;
+    for (let i = 1; i < unique.length; i++) {
+      if (unique[i] === unique[i - 1] - 1) run += 1;
+      else break;
+    }
+    return run;
+  }, [snapshots]);
+
+  const hasMomentForCurrentGW = useMemo(() => {
+    const gw = Number(currentGW);
+    if (!Number.isFinite(gw) || gw <= 0) return true; // no reminder until set
+    return snapshots.some((s) => s.gameweek === gw);
+  }, [snapshots, currentGW]);
+
+  function saveCurrentGW(val) {
+    setCurrentGW(val);
+    localStorage.setItem(`lw:${slug}:currentGW`, val);
+  }
+
+  function scrollToUpload() {
+    const el = document.getElementById("uploadMoment");
+    if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+
+  async function startCheckout() {
+    if (!league?.id) return;
+    setPaying(true);
+    setErr("");
+    try {
+      const { data, error } = await supabase.functions.invoke("create-checkout", {
+        body: { league_id: league.id },
+      });
+      if (error) throw error;
+      if (!data?.url) throw new Error("Missing checkout url");
+      window.location.href = data.url;
+    } catch (e) {
+      setErr(e?.message || String(e));
+    } finally {
+      setPaying(false);
+    }
+  }
+
+  function downloadPdf() {
+    window.print();
+  }
+
+  function toggleTag(key) {
+    setTags((prev) => (prev.includes(key) ? prev.filter((t) => t !== key) : [...prev, key]));
+  }
+
+  async function uploadSnapshot() {
+    if (!league?.id) return;
+    if (!file) return setErr(locale === "es-ES" ? "Selecciona una captura." : "Please select a screenshot.");
+    if (!caption.trim())
+      return setErr(
+        locale === "es-ES"
+          ? "Añade una frase corta (esto crea la narrativa)."
+          : "Add a short caption (this becomes the narrative)."
+      );
+
+    setUploading(true);
+    setErr("");
+    try {
+      const ext = (file.name.split(".").pop() || "jpg").toLowerCase();
+      const safeExt = ["jpg", "jpeg", "png", "webp"].includes(ext) ? ext : "jpg";
+      const path = `${league.id}/${Date.now()}-${Math.random().toString(16).slice(2)}.${safeExt}`;
+
+      const { error: upErr } = await supabase.storage
+        .from(SNAPSHOT_BUCKET)
+        .upload(path, file, { contentType: file.type || `image/${safeExt}`, upsert: false });
+      if (upErr) throw upErr;
+
+      // Auto-fill GW with currentGW if user didn't type it
+      const gwInput = gameweek === "" ? currentGW : gameweek;
+      const gw = gwInput === "" ? null : Number(gwInput);
+
+      const { error: insErr } = await supabase.from("snapshots").insert({
+        league_id: league.id,
+        uploader_name: uploaderName.trim() || null,
+        gameweek: Number.isFinite(gw) ? gw : null,
+        caption: caption.trim(),
+        tags,
+        image_path: path,
+      });
+      if (insErr) throw insErr;
+
+      setFile(null);
+      setCaption("");
+      setGameweek("");
+      setTags(["table_change"]);
+      await load();
+    } catch (e) {
+      setErr(e?.message || String(e));
+    } finally {
+      setUploading(false);
+    }
+  }
+
+  function publicImageUrl(image_path) {
+    return supabase.storage.from(SNAPSHOT_BUCKET).getPublicUrl(image_path).data.publicUrl;
+  }
+
+  return (
+    <AppShell>
+      <div style={{ display: "flex", gap: 12, alignItems: "center", justifyContent: "space-between", flexWrap: "wrap" }}>
+        <div>
+          <h2 style={{ margin: 0, fontSize: 28 }}>{league?.name || "League Report"}</h2>
+          <div style={{ opacity: 0.8 }}>
+            {league?.season ? `Season ${league.season}` : ""}
+            {league?.status ? ` · ${league.status}` : ""}
+          </div>
+        </div>
+        <div style={{ display: "flex", gap: 10 }}>
+          <button onClick={downloadPdf} style={secondaryBtn}>Export PDF</button>
+          <button onClick={() => navigator.clipboard.writeText(window.location.href)} style={secondaryBtn}>
+            {locale === "es-ES" ? "Copiar enlace" : "Copy link"}
+          </button>
+        </div>
+      </div>
+
+      {loading && <div style={{ marginTop: 16, opacity: 0.8 }}>Loading…</div>}
+      {err && <div style={{ marginTop: 16, color: "#ffb4b4" }}>{err}</div>}
+
+      {!!justPaid && !isPublished && (
+        <div style={{ ...card, marginTop: 14 }}>
+          <b>Payment detected.</b>{" "}
+          {locale === "es-ES"
+            ? "Si sigue bloqueado, recarga en unos segundos (el webhook publica el reporte)."
+            : "If this page still looks locked, refresh in a few seconds (webhook publishes the report)."}
+        </div>
+      )}
+
+      {/* === MOMENTS HEADER === */}
+      <div style={{ ...card, marginTop: 14 }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", flexWrap: "wrap", gap: 12 }}>
+          <div>
+            <div style={{ fontSize: 18, fontWeight: 900 }}>{copy.momentsTitle}</div>
+            <div style={{ opacity: 0.85, marginTop: 6 }}>{copy.momentsDesc}</div>
+          </div>
+          <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+            <div style={statPill}><b>{momentsCount}</b><span style={{ opacity: 0.8 }}> moments</span></div>
+            <div style={statPill}><b>{streak}</b><span style={{ opacity: 0.8 }}> {gwAbbr} streak</span></div>
+          </div>
+        </div>
+      </div>
+
+      {/* === WEEKLY REMINDER PROMPT === */}
+      <div style={{ ...card, marginTop: 12, borderColor: "rgba(245,200,76,0.35)", background: "rgba(245,200,76,0.08)" }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+          <div>
+            <div style={{ fontWeight: 900, fontSize: 16 }}>{copy.weeklyTitle}</div>
+            <div style={{ opacity: 0.85, marginTop: 6 }}>{copy.weeklyDesc}</div>
+          </div>
+
+          <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+            <label style={{ ...label, margin: 0 }}>
+              {copy.setCurrent}
+              <input
+                style={{ ...input, width: 140 }}
+                type="number"
+                value={currentGW}
+                onChange={(e) => saveCurrentGW(e.target.value)}
+                placeholder={locale === "es-ES" ? "Ej. 24" : "e.g. 24"}
+              />
+            </label>
+
+            {currentGW && !hasMomentForCurrentGW && (
+              <button onClick={scrollToUpload} style={primaryBtn}>
+                {locale === "es-ES" ? `Subir ${gwShort(locale)} ${currentGW}` : `Upload ${gwShort(locale)} ${currentGW}`}
+              </button>
+            )}
+          </div>
+        </div>
+
+        {currentGW && !hasMomentForCurrentGW && (
+          <div style={{ marginTop: 10, fontWeight: 900 }}>
+            {copy.warning(currentGW)}
+          </div>
+        )}
+
+        {currentGW && hasMomentForCurrentGW && (
+          <div style={{ marginTop: 10, opacity: 0.9, fontWeight: 800 }}>
+            {copy.ok(currentGW)}
+          </div>
+        )}
+      </div>
+
+      {/* === UPLOAD FORM === */}
+      <div id="uploadMoment" style={{ ...card, marginTop: 12 }}>
+        <h3 style={{ marginTop: 0 }}>{copy.uploadTitle}</h3>
+
+        <div style={{ display: "grid", gap: 10, gridTemplateColumns: "1fr 1fr" }}>
+          <label style={label}>
+            {locale === "es-ES" ? "Captura (Futmondo / FPL)" : "Screenshot (Futmondo / FPL)"}
+            <input
+              style={input}
+              type="file"
+              accept="image/*"
+              onChange={(e) => setFile(e.target.files?.[0] || null)}
+            />
+          </label>
+
+          <label style={label}>
+            {gwTerm} ({locale === "es-ES" ? "opcional" : "optional"})
+            <input
+              style={input}
+              type="number"
+              value={gameweek}
+              onChange={(e) => setGameweek(e.target.value)}
+              placeholder={locale === "es-ES" ? "Ej. 24" : "e.g. 24"}
+            />
+          </label>
+
+          <label style={{ ...label, gridColumn: "1 / -1" }}>
+            {locale === "es-ES" ? "Caption (la historia)" : "Caption (the story)"}
+            <input
+              style={input}
+              value={caption}
+              onChange={(e) => setCaption(e.target.value)}
+              placeholder={copy.captionPlaceholder}
+            />
+          </label>
+
+          <label style={label}>
+            {locale === "es-ES" ? "Tu nombre (opcional)" : "Your name (optional)"}
+            <input
+              style={input}
+              value={uploaderName}
+              onChange={(e) => setUploaderName(e.target.value)}
+              placeholder={copy.uploaderPlaceholder}
+            />
+          </label>
+
+          <div style={{ gridColumn: "1 / -1" }}>
+            <div style={{ fontWeight: 900, opacity: 0.9, marginBottom: 8 }}>
+              {locale === "es-ES" ? "Tags" : "Tags"}
+            </div>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+              {TAGS.map((t) => (
+                <button
+                  key={t.key}
+                  type="button"
+                  onClick={() => toggleTag(t.key)}
+                  style={{
+                    ...tagBtn,
+                    borderColor: tags.includes(t.key)
+                      ? "rgba(245,200,76,0.65)"
+                      : "rgba(255,255,255,0.2)",
+                    background: tags.includes(t.key)
+                      ? "rgba(245,200,76,0.14)"
+                      : "transparent",
+                    fontWeight: tags.includes(t.key) ? 900 : 800,
+                  }}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        <div style={{ display: "flex", gap: 12, marginTop: 14, flexWrap: "wrap" }}>
+          <button onClick={uploadSnapshot} style={primaryBtn} disabled={uploading}>
+            {uploading ? (locale === "es-ES" ? "Subiendo..." : "Uploading…") : (locale === "es-ES" ? "Añadir momento" : "Add moment")}
+          </button>
+          <div style={{ opacity: 0.75, alignSelf: "center" }}>{copy.tip}</div>
+        </div>
+      </div>
+
+      {/* === TIMELINE === */}
+      <div style={{ ...card, marginTop: 12 }}>
+        <h3 style={{ marginTop: 0 }}>{copy.timelineTitle}</h3>
+        {!snapshots.length ? (
+          <div style={{ opacity: 0.85 }}>
+            {locale === "es-ES"
+              ? "Aún no hay momentos. Sube tu primera captura para empezar la historia."
+              : "No moments yet. Upload your first screenshot to start the season story."}
+          </div>
+        ) : (
+          <div style={{ display: "grid", gap: 12 }}>
+            {snapshots.map((s) => {
+              const url = publicImageUrl(s.image_path);
+              return (
+                <div key={s.id} style={timelineItem}>
+                  <div style={{ display: "flex", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
+                    <div style={{ fontWeight: 900 }}>
+                      {s.gameweek ? `${gwShort(locale)} ${s.gameweek}` : (locale === "es-ES" ? "Momento" : "Moment")}
+                      <span style={{ opacity: 0.7, fontWeight: 700 }}>
+                        {" "}· {new Date(s.created_at).toLocaleString()}
+                      </span>
+                    </div>
+                    <div style={{ opacity: 0.8 }}>{s.uploader_name ? `by ${s.uploader_name}` : ""}</div>
+                  </div>
+
+                  <div style={{ marginTop: 8, fontSize: 16, fontWeight: 800 }}>{s.caption}</div>
+
+                  {!!(s.tags?.length) && (
+                    <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 10 }}>
+                      {s.tags.map((t) => (
+                        <span key={t} style={tagPill}>{t}</span>
+                      ))}
+                    </div>
+                  )}
+
+                  <a href={url} target="_blank" rel="noreferrer" style={{ display: "block", marginTop: 12 }}>
+                    <img
+                      src={url}
+                      alt={s.caption}
+                      style={{ width: "100%", borderRadius: 12, border: "1px solid rgba(255,255,255,0.14)" }}
+                      loading="lazy"
+                    />
+                  </a>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* === REPORT CONTENT === */}
+      <div id="reportRoot" style={{ marginTop: 12 }}>
+        <section className="print-page" style={{ ...card, padding: 22 }}>
+          <div style={{ display: "flex", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
+            <div>
+              <div style={{ opacity: 0.75, fontWeight: 700, letterSpacing: 0.6 }}>LEAGUE WRAPPED</div>
+              <div style={{ fontSize: 44, fontWeight: 900, marginTop: 6, lineHeight: 1.05 }}>{league?.name || "Your League"}</div>
+              <div style={{ opacity: 0.85, marginTop: 10 }}>
+                {locale === "es-ES" ? "Temporada " : "Season "}
+                {league?.season || ""}
+              </div>
+            </div>
+            <div style={{ ...pill }}>
+              <div style={{ fontWeight: 800, opacity: 0.9 }}>{locale === "es-ES" ? "Campeón" : "Champion"}</div>
+              <div style={{ fontSize: 22, fontWeight: 900, marginTop: 6 }}>{winner ? winner.name : "—"}</div>
+            </div>
+          </div>
+
+          <div style={{ marginTop: 18, opacity: 0.85 }}>{copy.builtFrom}</div>
+        </section>
+
+        <section className="print-page" style={{ ...card, marginTop: 12 }}>
+          <h3 style={{ marginTop: 0 }}>{locale === "es-ES" ? "Clasificación final" : "Final Standings"}</h3>
+          <div style={{ border: "1px solid rgba(255,255,255,0.12)", borderRadius: 12, overflow: "hidden" }}>
+            <div style={{ display: "grid", gridTemplateColumns: "0.4fr 1.6fr 0.8fr", background: "rgba(255,255,255,0.06)", padding: 10, fontWeight: 800 }}>
+              <div>#</div>
+              <div>{locale === "es-ES" ? "Manager" : "Manager"}</div>
+              <div>{locale === "es-ES" ? "Puntos" : "Points"}</div>
+            </div>
+            {managers.map((m) => (
+              <div key={m.id} style={{ display: "grid", gridTemplateColumns: "0.4fr 1.6fr 0.8fr", padding: 10, borderTop: "1px solid rgba(255,255,255,0.08)" }}>
+                <div>{m.rank_final}</div>
+                <div style={{ fontWeight: 700 }}>{m.name}</div>
+                <div>{m.points_total}</div>
+              </div>
+            ))}
+          </div>
+        </section>
+
+        <section className="print-page" style={{ ...card, marginTop: 12 }}>
+          <h3 style={{ marginTop: 0 }}>{locale === "es-ES" ? "Puntos totales" : "Total Points"}</h3>
+          <div style={{ height: 320 }}>
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart data={managers.slice().sort((a, b) => b.points_total - a.points_total)}>
+                <XAxis dataKey="name" tick={{ fill: "#e8eefc" }} />
+                <YAxis tick={{ fill: "#e8eefc" }} />
+                <Tooltip />
+                <Bar dataKey="points_total" />
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
+        </section>
+
+        <section className="print-page" style={{ ...card, marginTop: 12, position: "relative" }}>
+          <h3 style={{ marginTop: 0 }}>{locale === "es-ES" ? "Premios y banter" : "Awards & Banter"}</h3>
+
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: 12 }}>
+            <div style={miniCard}>
+              <div style={miniTitle}>🏆 {locale === "es-ES" ? "Campeón" : "Champion"}</div>
+              <div style={miniValue}>{winner ? winner.name : "—"}</div>
+            </div>
+            <div style={miniCard}>
+              <div style={miniTitle}>💀 {locale === "es-ES" ? "Cuchara de madera" : "Wooden Spoon"}</div>
+              <div style={miniValue}>
+                {managers.length ? managers.slice().sort((a, b) => b.rank_final - a.rank_final)[0].name : "—"}
+              </div>
+            </div>
+            <div style={miniCard}>
+              <div style={miniTitle}>📸 {locale === "es-ES" ? "Recibos" : "Receipts"}</div>
+              <div style={miniValue}>{momentsCount}</div>
+            </div>
+          </div>
+
+          <div style={{ marginTop: 14, opacity: 0.9, lineHeight: 1.5 }}>
+            <b>{locale === "es-ES" ? "Resumen:" : "League summary:"}</b>{" "}
+            {isPublished
+              ? leagueSummary(managers, momentsCount, locale)
+              : locale === "es-ES"
+              ? "Desbloquea para generar el resumen completo a partir de capturas (capítulos + roasts + premios extra)."
+              : "Unlock to generate your full recap narrative from screenshots (chapters + roasts + extra awards)."}
+          </div>
+
+          {!isPublished && (
+            <PaywallOverlay currencySymbol={currencySymbol} price={price} onPay={startCheckout} paying={paying} locale={locale} />
+          )}
+        </section>
+
+        <section className="print-page" style={{ ...card, marginTop: 12 }}>
+          <h3 style={{ marginTop: 0 }}>{locale === "es-ES" ? "Compartir" : "Share"}</h3>
+          <p style={p}>{copy.shareTip}</p>
+          <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+            <button style={primaryBtn} onClick={() => navigator.clipboard.writeText(window.location.href)}>
+              {locale === "es-ES" ? "Copiar enlace" : "Copy report link"}
+            </button>
+            <button
+              style={secondaryBtn}
+              onClick={() =>
+                window.open(
+                  `https://wa.me/?text=${encodeURIComponent(
+                    (locale === "es-ES" ? "Anuario de la liga: " : "League report: ") + window.location.href
+                  )}`,
+                  "_blank"
+                )
+              }
+            >
+              {locale === "es-ES" ? "Compartir por WhatsApp" : "Share on WhatsApp"}
+            </button>
+          </div>
+        </section>
+      </div>
+    </AppShell>
+  );
+}
+
+function PaywallOverlay({ currencySymbol, price, onPay, paying, locale }) {
+  return (
+    <div style={{ position: "absolute", inset: 0, backdropFilter: "blur(6px)", background: "rgba(5,10,18,0.72)", borderRadius: 16, display: "flex", alignItems: "center", justifyContent: "center", padding: 18 }}>
+      <div style={{ maxWidth: 520, textAlign: "center" }}>
+        <div style={{ fontSize: 22, fontWeight: 900 }}>
+          {locale === "es-ES" ? "Desbloquear anuario completo" : "Unlock the full recap"}
+        </div>
+        <div style={{ opacity: 0.85, marginTop: 8 }}>
+          {locale === "es-ES"
+            ? "Convierte el timeline de capturas en capítulos + banter + un PDF de verdad."
+            : "Turn your screenshot timeline into chapters + banter + a proper yearbook PDF."}
+        </div>
+        <button onClick={onPay} style={{ ...primaryBtn, marginTop: 14 }} disabled={paying}>
+          {paying ? (locale === "es-ES" ? "Redirigiendo…" : "Redirecting…") : (locale === "es-ES" ? `Desbloquear por ${currencySymbol}${price}` : `Unlock for ${currencySymbol}${price}`)}
+        </button>
+        <div style={{ opacity: 0.65, marginTop: 10, fontSize: 12 }}>
+          {locale === "es-ES" ? "Pago gestionado por Stripe Checkout." : "Payment handled by Stripe Checkout."}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function leagueSummary(managers, momentsCount, locale = "en-GB") {
+  if (!managers?.length) return locale === "es-ES" ? "Aún no hay datos." : "No data yet.";
+  const sorted = managers.slice().sort((a, b) => a.rank_final - b.rank_final);
+  const champ = sorted[0];
+  const spoon = sorted[sorted.length - 1];
+  const top = managers.slice().sort((a, b) => b.points_total - a.points_total)[0];
+  const gap = champ.points_total - spoon.points_total;
+
+  if (locale === "es-ES") {
+    return `${champ.name} se lleva la liga, ${top.name} fue la máquina de puntos, y ${spoon.name}… bueno, al menos dejó memes. Con ${momentsCount} capturas, la temporada queda con recibos. Diferencia 1º-último: ${gap}.`;
+  }
+  return `${champ.name} takes the crown, ${top.name} was a points machine, and ${spoon.name}… brought the vibes. With ${momentsCount} screenshots, the season has receipts. Gap 1st-to-last: ${gap}.`;
+}
+
+/* ---------- Styles ---------- */
+
+const card = {
+  background: "rgba(255,255,255,0.06)",
+  border: "1px solid rgba(255,255,255,0.12)",
+  borderRadius: 16,
+  padding: 18,
+};
+
+const primaryBtn = {
+  display: "inline-block",
+  background: "#f5c84c",
+  color: "#0b1220",
+  border: "none",
+  padding: "12px 14px",
+  borderRadius: 12,
+  fontWeight: 900,
+  cursor: "pointer",
+  textDecoration: "none",
+};
+
+const secondaryBtn = {
+  display: "inline-block",
+  background: "transparent",
+  color: "#e8eefc",
+  border: "1px solid rgba(255,255,255,0.2)",
+  padding: "12px 14px",
+  borderRadius: 12,
+  fontWeight: 800,
+  cursor: "pointer",
+  textDecoration: "none",
+};
+
+const tagBtn = {
+  background: "transparent",
+  color: "#e8eefc",
+  border: "1px solid rgba(255,255,255,0.2)",
+  padding: "8px 10px",
+  borderRadius: 999,
+  cursor: "pointer",
+};
+
+const tagPill = {
+  padding: "6px 10px",
+  borderRadius: 999,
+  border: "1px solid rgba(255,255,255,0.18)",
+  background: "rgba(255,255,255,0.06)",
+  fontSize: 12,
+  fontWeight: 800,
+  opacity: 0.9,
+};
+
+const label = { display: "grid", gap: 6, fontWeight: 800, opacity: 0.95 };
+const input = {
+  background: "rgba(255,255,255,0.06)",
+  border: "1px solid rgba(255,255,255,0.16)",
+  borderRadius: 12,
+  padding: "10px 12px",
+  color: "#e8eefc",
+  outline: "none",
+};
+
+const h3 = { margin: 0 };
+const p = { margin: 0, opacity: 0.85, lineHeight: 1.5 };
+
+const pill = {
+  minWidth: 220,
+  background: "rgba(245,200,76,0.12)",
+  border: "1px solid rgba(245,200,76,0.35)",
+  borderRadius: 16,
+  padding: 14,
+};
+
+const statPill = {
+  background: "rgba(255,255,255,0.06)",
+  border: "1px solid rgba(255,255,255,0.12)",
+  borderRadius: 999,
+  padding: "8px 12px",
+  fontWeight: 900,
+};
+
+const miniCard = {
+  background: "rgba(255,255,255,0.05)",
+  border: "1px solid rgba(255,255,255,0.12)",
+  borderRadius: 14,
+  padding: 14,
+};
+const miniTitle = { fontWeight: 900, opacity: 0.85 };
+const miniValue = { fontSize: 18, fontWeight: 900, marginTop: 6 };
+
+const timelineItem = {
+  background: "rgba(255,255,255,0.05)",
+  border: "1px solid rgba(255,255,255,0.12)",
+  borderRadius: 16,
+  padding: 14,
+};
+
+const printCss = `
+@media print {
+  body { background: white !important; }
+  header, footer { display: none !important; }
+  a { color: black !important; text-decoration: none !important; }
+  #reportRoot { margin-top: 0 !important; }
+  .print-page {
+    page-break-after: always;
+    break-after: page;
+    border: none !important;
+    background: white !important;
+    color: #0b1220 !important;
+  }
+  .print-page * { color: #0b1220 !important; }
+}
+`;
+
+export default function App() {
+  return (
+    <HashRouter>
+      <Routes>
+        <Route path="/" element={<Home />} />
+        <Route path="/create" element={<Create />} />
+        <Route path="/l/:slug" element={<LeagueReport />} />
+      </Routes>
+    </HashRouter>
+  );
+}
